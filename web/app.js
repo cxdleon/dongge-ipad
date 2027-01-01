@@ -415,7 +415,10 @@
     $('playBtn').addEventListener('click', function () {
       if (!sel || !sel.url) { toast('暂无可播放地址'); return; }
       var title = (v.vod_name || '') + (urls.length > 1 ? ' · ' + (sel.name || sel.resolution) : '');
-      bridge('playvideo', { url: sel.url, title: title, referer: HOST, ua: 'okhttp/3.15', rate: 1 });
+      bridge('playvideo', {
+        url: sel.url, vodId: vodId, title: title,
+        referer: HOST, ua: 'okhttp/3.15', rate: 1
+      });
       api('App/UserHistory/add', {
         token: TOKEN, token_id: TOKEN_ID, vod_id: vodId,
         play_title: title, play_url: sel.url, totaltime: '0', nowtime: '0', episode: ''

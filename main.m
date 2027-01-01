@@ -22,6 +22,7 @@
 #import <sys/socket.h>
 #import <netinet/in.h>
 #import <arpa/inet.h>
+#import <netdb.h>
 #import <unistd.h>
 #import <errno.h>
 #import <string.h>
@@ -29,6 +30,25 @@
 static NSString *TBMediaUA(void) {
     return @"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
            @"(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+}
+
+/* 播放前 DNS 预检：服务端偶尔返回无 DNS 记录的占位域名
+ * （如 https://app.wanglaoshi.xn--fiqs8s/hls/index.m3u8），
+ * 直接交给 AVPlayer 只会弹系统「未能找到使用指定主机名的服务器」。 */
+static BOOL TBHostResolvable(NSString *urlString) {
+    NSURL *u = [NSURL URLWithString:urlString];
+    NSString *host = u.host;
+    if (!host.length) return NO;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int err = getaddrinfo([host UTF8String], NULL, &hints, &res);
+    if (err != 0) {
+        NSLog(@"[TVDB] DNS unresolved: %@ (%s)", host, gai_strerror(err));
+        return NO;
+    }
+    freeaddrinfo(res);
+    return YES;
 }
 
 static NSString *TBJSQuote(NSString *s) {
@@ -815,6 +835,15 @@ static NSString *DGFormEscape(NSString *s) {
 @property (nonatomic, strong) TBPlayer *np;
 @end
 
+@interface TBViewController ()
+- (void)retryPlayForVodId:(NSString *)vodId
+                 referer:(NSString *)referer
+                      ua:(NSString *)ua
+                    rate:(float)rate
+                   title:(NSString *)title
+                 attempt:(int)attempt;
+@end
+
 @implementation TBViewController
 
 - (void)viewDidLoad {
@@ -995,26 +1024,83 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
                   TBJSQuote([rid description]), TBJSQuote(json)]];
 }
 
-- (void)handlePlayVideo:(NSDictionary *)b {
-    NSString *url = b[@"url"];
-    if (!url.length) return;
+- (void)notifyPlayError:(NSString *)msg {
+    [self evalJS:[NSString stringWithFormat:
+                  @"if(window.__tbNativeError)window.__tbNativeError(%@);",
+                  TBJSQuote(msg ?: @"播放失败")]];
+}
 
-    NSString *referer = [b[@"referer"] isKindOfClass:[NSString class]] ? b[@"referer"] : @"";
-    NSString *ua = [b[@"ua"] isKindOfClass:[NSString class]] ? b[@"ua"] : nil;
-    float rate = [b[@"rate"] floatValue];
-    if (rate <= 0.01f) rate = 1.0f;
-    NSString *title = [b[@"title"] isKindOfClass:[NSString class]] ? b[@"title"] : @"";
-
+- (void)startNativePlay:(NSString *)url
+               referer:(NSString *)referer
+                    ua:(NSString *)ua
+                  rate:(float)rate
+                 title:(NSString *)title {
     NSLog(@"[TVDB] native play %@ rate=%.1f", url, (double)rate);
-
     /* Present from the topmost controller */
     UIViewController *host = self;
     while (host.presentedViewController &&
            !host.presentedViewController.isBeingDismissed) {
         host = host.presentedViewController;
     }
-
     [self.np playURL:url referer:referer userAgent:ua rate:rate title:title from:host];
+}
+
+- (void)handlePlayVideo:(NSDictionary *)b {
+    NSString *url = [b[@"url"] isKindOfClass:[NSString class]] ? b[@"url"] : @"";
+    if (!url.length) return;
+    NSString *vodId = [b[@"vodId"] isKindOfClass:[NSString class]] ? b[@"vodId"] : @"";
+    NSString *referer = [b[@"referer"] isKindOfClass:[NSString class]] ? b[@"referer"] : @"";
+    NSString *ua = [b[@"ua"] isKindOfClass:[NSString class]] ? b[@"ua"] : nil;
+    float rate = [b[@"rate"] floatValue];
+    if (rate <= 0.01f) rate = 1.0f;
+    NSString *title = [b[@"title"] isKindOfClass:[NSString class]] ? b[@"title"] : @"";
+
+    if (TBHostResolvable(url)) {
+        [self startNativePlay:url referer:referer ua:ua rate:rate title:title];
+        return;
+    }
+
+    /* 服务端偶尔返回无 DNS 记录的占位域名（app.wanglaoshi.中国），
+     * 先提示用户，再自动重取 vurlDetail，拿到真实 CDN 地址就直接播放。 */
+    NSLog(@"[TVDB] 播放地址主机不可解析，自动重取片源 vodId=%@ url=%@", vodId, url);
+    [self notifyPlayError:@"片源服务器返回无效地址，正在自动重取…"];
+    [self retryPlayForVodId:vodId referer:referer ua:ua rate:rate title:title attempt:0];
+}
+
+- (void)retryPlayForVodId:(NSString *)vodId
+                 referer:(NSString *)referer
+                      ua:(NSString *)ua
+                    rate:(float)rate
+                   title:(NSString *)title
+                 attempt:(int)attempt {
+    if (!vodId.length || attempt >= 4) {
+        [self notifyPlayError:@"片源服务器临时返回无效域名（app.wanglaoshi.中国），非 iPadOS 播放器问题；请稍后点「立即播放」重试"];
+        return;
+    }
+    NSString *host = (attempt % 2 == 0) ? @"https://api.anctjd.com" : @"https://api.nstpsw.com";
+    __weak typeof(self) ws = self;
+    [[DGAPI shared] request:@"App/Resource/Vod/vurlDetail"
+                     params:@{@"vurl_id": vodId}
+                      token:nil
+                       host:host
+                     reqId:@0
+                    respond:^(id r, NSDictionary *result) {
+        NSArray *list = [result[@"data"] isKindOfClass:[NSArray class]] ? result[@"data"] : nil;
+        for (NSDictionary *item in list) {
+            NSString *u = [item[@"url"] isKindOfClass:[NSString class]] ? item[@"url"] : @"";
+            if (u.length && TBHostResolvable(u)) {
+                NSLog(@"[TVDB] 重取片源成功 attempt=%d url=%@", attempt, u);
+                [ws startNativePlay:u referer:referer ua:ua rate:rate title:title];
+                return;
+            }
+        }
+        double delays[] = {1.5, 3.0, 5.0, 8.0};
+        double d = delays[MIN(attempt, 3)];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [ws retryPlayForVodId:vodId referer:referer ua:ua rate:rate title:title attempt:attempt + 1];
+        });
+    }];
 }
 
 - (void)handleHTTP:(NSDictionary *)b {
