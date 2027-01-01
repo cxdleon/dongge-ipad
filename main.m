@@ -32,9 +32,10 @@ static NSString *TBMediaUA(void) {
            @"(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 }
 
-/* 播放前 DNS 预检：服务端偶尔返回无 DNS 记录的占位域名
+/* 播放前 DNS 预检：若服务端仍返回无 DNS 记录的占位域名
  * （如 https://app.wanglaoshi.xn--fiqs8s/hls/index.m3u8），
- * 直接交给 AVPlayer 只会弹系统「未能找到使用指定主机名的服务器」。 */
+ * 直接交给 AVPlayer 只会弹系统「未能找到使用指定主机名的服务器」。
+ * v6 已通过每台设备独立注册消除该占位域名的根因，此处仅作兜底。 */
 static BOOL TBHostResolvable(NSString *urlString) {
     NSURL *u = [NSURL URLWithString:urlString];
     NSString *host = u.host;
@@ -519,6 +520,21 @@ static NSString *DGRand16(void) {
     return s;
 }
 
+/* Android xf/o.c() 的等价实现：每台设备首次安装生成唯一 32 位大写十六进制
+ * deviceId（MD5 风格），持久化保存。绝不能所有安装共用同一个 new_key，
+ * 否则服务端会把共享账号 app_user_id=50920692 划入 P2P 灰度，
+ * vurlDetail/showOne 一律返回无 DNS 的占位域名 app.wanglaoshi.中国。 */
+static NSString *DGNewDeviceKey(void) {
+    uint8_t buf[16];
+    arc4random_buf(buf, sizeof(buf));
+    NSMutableString *s = [NSMutableString stringWithCapacity:32];
+    for (int i = 0; i < 16; i++) [s appendFormat:@"%02X", buf[i]];
+    return s;
+}
+static NSString *DGOldDeviceKey(void) {
+    return @"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+}
+
 /* xf/a.c: AES key/iv 字符串补齐到 16 字节，不足补 '0'，超出截断 */
 static NSData *DGKeyData(NSString *s) {
     NSString *k = s ?: @"";
@@ -686,6 +702,24 @@ static NSString *DGFormEscape(NSString *s) {
     return s;
 }
 
+- (NSString *)deviceKey {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *k = [ud stringForKey:@"dg_device_key"];
+    if (!k.length) {
+        k = DGNewDeviceKey();
+        [ud setObject:k forKey:@"dg_device_key"];
+        [ud synchronize];
+    }
+    return k;
+}
+
+- (void)rotateDeviceKey {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:DGNewDeviceKey() forKey:@"dg_device_key"];
+    [ud removeObjectForKey:@"dg_token"];
+    [ud synchronize];
+}
+
 - (NSString *)storedToken {
     return [[NSUserDefaults standardUserDefaults] stringForKey:@"dg_token"] ?: @"";
 }
@@ -778,7 +812,7 @@ static NSString *DGFormEscape(NSString *s) {
     [req setValue:base forHTTPHeaderField:@"Referer"];
     [req setValue:@"zh_cn" forHTTPHeaderField:@"lang"];
     [req setValue:@"GZ0001" forHTTPHeaderField:@"code"];
-    [req setValue:@"ipad-replica" forHTTPHeaderField:@"deviceId"];
+    [req setValue:[self deviceKey] forHTTPHeaderField:@"deviceId"];
     [req setValue:@"okhttp/3.15" forHTTPHeaderField:@"User-Agent"];
     [req setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
     req.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
@@ -993,11 +1027,76 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     }
 }
 
+/* 设备身份：1:1 复刻 Android SplashPresenter.getTokenAsync + xf/o.c
+ * old_key = UTDID（固定占位），new_key = 本机首次安装随机生成的 32 位大写十六进制 deviceId。
+ * 首次启动 signIn 报「用户不存在」时走 signUp 注册；若 deviceId 撞库则轮换重试。
+ * 每台 iPad 独立账号，才能从 vurlDetail/showOne 拿到真实 vd.wmvbo.com CDN 地址。 */
+- (void)handleDeviceAuth:(id)rid {
+    __weak typeof(self) ws = self;
+    DGAPI *api = [DGAPI shared];
+    NSString *dk = [api deviceKey];
+    NSDictionary *p = @{ @"old_key": DGOldDeviceKey(), @"new_key": dk };
+    [api request:@"App/Authentication/Device/signIn" params:p token:@""
+           host:nil reqId:rid respond:^(id r, NSDictionary *result) {
+        id d = result[@"data"];
+        NSString *tok = [d isKindOfClass:[NSDictionary class]] ? d[@"token"] : nil;
+        if ([result[@"code"] integerValue] == 200 &&
+            [tok isKindOfClass:[NSString class]] && tok.length) {
+            [[DGAPI shared] saveToken:tok];
+            NSLog(@"[DGAPI] device signIn ok deviceKey=%@", dk);
+            [ws respondAPI:r result:result];
+            return;
+        }
+        NSLog(@"[DGAPI] device signIn miss (%@ %@), try signUp", result[@"code"], result[@"msg"]);
+        [ws tryDeviceSignUp:rid attempt:0];
+    }];
+}
+
+- (void)tryDeviceSignUp:(id)rid attempt:(int)attempt {
+    if (attempt >= 4) {
+        [self respondAPI:rid result:@{@"code": @(-10), @"msg": @"设备注册失败", @"data": @{}}];
+        return;
+    }
+    __weak typeof(self) ws = self;
+    DGAPI *api = [DGAPI shared];
+    NSString *dk = [api deviceKey];
+    NSDictionary *p = @{
+        @"old_key": DGOldDeviceKey(),
+        @"new_key": dk,
+        @"phone_type": @"1",
+        @"code": @"GZ0001"
+    };
+    [api request:@"App/Authentication/Device/signUp" params:p token:@""
+           host:nil reqId:rid respond:^(id r, NSDictionary *result) {
+        id d = result[@"data"];
+        NSString *tok = [d isKindOfClass:[NSDictionary class]] ? d[@"token"] : nil;
+        if ([result[@"code"] integerValue] == 200 &&
+            [tok isKindOfClass:[NSString class]] && tok.length) {
+            [[DGAPI shared] saveToken:tok];
+            NSLog(@"[DGAPI] device signUp ok deviceKey=%@ uid=%@", dk,
+                  [d isKindOfClass:[NSDictionary class]] ? (d[@"app_user_id"] ?: @"") : @"");
+            [ws respondAPI:r result:result];
+            return;
+        }
+        NSLog(@"[DGAPI] device signUp failed attempt=%d code=%@ msg=%@",
+              attempt, result[@"code"], result[@"msg"]);
+        [[DGAPI shared] rotateDeviceKey];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [ws tryDeviceSignUp:rid attempt:attempt + 1];
+        });
+    }];
+}
+
 - (void)handleAPI:(NSDictionary *)b {
     id rid = b[@"id"] ?: @0;
     NSString *path = b[@"path"];
     if (!path.length) {
         [self respondAPI:rid result:@{@"code": @(-1), @"msg": @"missing_path", @"data": @{}}];
+        return;
+    }
+    if ([path isEqualToString:@"App/Authentication/Device/signIn"]) {
+        [self handleDeviceAuth:rid];
         return;
     }
     NSDictionary *params = [b[@"params"] isKindOfClass:[NSDictionary class]] ? b[@"params"] : @{};
@@ -1060,8 +1159,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         return;
     }
 
-    /* 服务端偶尔返回无 DNS 记录的占位域名（app.wanglaoshi.中国），
-     * 先提示用户，再自动重取 vurlDetail，拿到真实 CDN 地址就直接播放。 */
+    /* 兜底：服务端偶尔仍返回无 DNS 记录的占位域名，自动重取 vurlDetail。
+     * v6 起每台设备独立注册真实 deviceId，正常应直接拿到 vd.wmvbo.com CDN。 */
     NSLog(@"[TVDB] 播放地址主机不可解析，自动重取片源 vodId=%@ url=%@", vodId, url);
     [self notifyPlayError:@"片源服务器返回无效地址，正在自动重取…"];
     [self retryPlayForVodId:vodId referer:referer ua:ua rate:rate title:title attempt:0];
@@ -1074,7 +1173,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
                    title:(NSString *)title
                  attempt:(int)attempt {
     if (!vodId.length || attempt >= 4) {
-        [self notifyPlayError:@"片源服务器临时返回无效域名（app.wanglaoshi.中国），非 iPadOS 播放器问题；请稍后点「立即播放」重试"];
+        [self notifyPlayError:@"片源仍返回 P2P 占位域名，请删除 App 重装以重新注册独立设备号后重试"];
         return;
     }
     NSString *host = (attempt % 2 == 0) ? @"https://api.anctjd.com" : @"https://api.nstpsw.com";

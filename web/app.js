@@ -9,7 +9,9 @@
   var TOKEN = '';
   var TOKEN_ID = '';
   var OLD_KEY = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
-  var NEW_KEY = 'abcdefghijklmnop';
+  // v6: 设备号由 main.m 按每台 iPad 首次安装独立生成并持久化（复刻 Android xf/o.c），
+  // 此处仅作占位，handleDeviceAuth 会用真实 32 位十六进制 deviceId 覆盖。
+  var NEW_KEY = '__native_device_key__';
   var NAV = [], TABS = [], curTab = 1, curNav = 'home';
   var pageStack = [];
 
