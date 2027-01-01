@@ -29,9 +29,13 @@
         if (pending[id]) { delete pending[id]; resolve({ code: -9, msg: 'timeout', data: {} }); }
       }, 22000);
       pending[id] = function (j) { clearTimeout(timer); resolve(j); };
+      var norm = {};
+      Object.keys(params || {}).forEach(function (k) {
+        if (params[k] !== undefined && params[k] !== null) norm[k] = String(params[k]);
+      });
       var msg = {
         op: 'api', id: id, path: path,
-        params: params || {},
+        params: norm,
         token: ('token' in opt) ? opt.token : null,
         host: opt.host || HOST
       };
