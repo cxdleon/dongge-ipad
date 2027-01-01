@@ -734,7 +734,10 @@ static NSString *DGFormEscape(NSString *s) {
            host:(NSString *)host
          reqId:(id)rid
       respond:(void (^)(id rid, NSDictionary *result))respond {
-    NSString *tok = (token != nil) ? [token description] : [self storedToken];
+    NSString *tok;
+    if (token == nil || token == [NSNull null]) tok = [self storedToken];
+    else if ([token isKindOfClass:[NSString class]]) tok = (NSString *)token;
+    else tok = [self storedToken];
     if (!tok.length) tok = @"";
     if (tok.length > 10 && [tok containsString:@"."]) [self saveToken:tok];
 
@@ -770,7 +773,9 @@ static NSString *DGFormEscape(NSString *s) {
         dgSession = [NSURLSession sessionWithConfiguration:sc];
     });
 
-    NSURLSessionDataTask *task = [dgSession dataTaskWithRequest:req
+    __block NSURLSessionDataTask *task = nil;
+    __block BOOL retried = NO;
+    task = [dgSession dataTaskWithRequest:req
         completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             NSDictionary *res;
             if (error || !data.length) {
@@ -782,6 +787,16 @@ static NSString *DGFormEscape(NSString *s) {
                 } else {
                     res = [self decryptResponse:parsed];
                 }
+            }
+            NSInteger code = [res[@"code"] integerValue];
+            NSLog(@"[DGAPI] %@ -> code=%ld msg=%@", path, (long)code, res[@"msg"] ?: @"");
+            // 主域失败时自动切换备用域重试一次
+            if (!retried && (code == -2 || code == -3 || code == 423 || code == 404)
+                && [base isEqualToString:@"https://api.anctjd.com"]) {
+                retried = YES;
+                [self request:path params:params token:tok host:@"https://api.nstpsw.com"
+                       reqId:rid respond:respond];
+                return;
             }
             respond(rid, res);
         }];
@@ -921,7 +936,7 @@ static NSString *DGFormEscape(NSString *s) {
         return;
     }
     NSDictionary *params = [b[@"params"] isKindOfClass:[NSDictionary class]] ? b[@"params"] : @{};
-    id token = b[@"token"]; // nil = 使用本地保存的 token；@"" = 强制空 token
+    id token = (b[@"token"] == [NSNull null]) ? nil : b[@"token"]; // nil = 使用本地保存的 token；@"" = 强制空 token
     NSString *host = [b[@"host"] isKindOfClass:[NSString class]] ? b[@"host"] : nil;
     __weak typeof(self) ws = self;
     [[DGAPI shared] request:path params:params token:token host:host reqId:rid
@@ -931,9 +946,14 @@ static NSString *DGFormEscape(NSString *s) {
 }
 
 - (void)respondAPI:(id)rid result:(NSDictionary *)result {
+    NSError *jerr = nil;
     NSData *jdata = [NSJSONSerialization dataWithJSONObject:(result ?: @{})
-                                                    options:0 error:NULL];
-    NSString *json = jdata ? [[NSString alloc] initWithData:jdata encoding:NSUTF8StringEncoding] : @"{}";
+                                                    options:0 error:&jerr];
+    if (!jdata) {
+        NSLog(@"[DGAPI] serialize error: %@", jerr.localizedDescription);
+        jdata = [@"{\"code\":-5,\"msg\":\"serialize\",\"data\":{}}" dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    NSString *json = [[NSString alloc] initWithData:jdata encoding:NSUTF8StringEncoding] ?: @"{}";
     [self evalJS:[NSString stringWithFormat:
                   @"if(window.__dgResp)window.__dgResp(%@,%@);",
                   TBJSQuote([rid description]), TBJSQuote(json)]];

@@ -1,5 +1,6 @@
 @font-face{font-family:DIN;src:url('assets/DIN-Bold.otf') format('opentype');font-weight:700}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.card,.banner-item,.tab,.nav-item,.chip,.hist-item,.qbtn{cursor:pointer}
 html,body{margin:0;padding:0;height:100%;background:#121212;color:#fff;font-family:-apple-system,PingFangSC,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
 .hidden{display:none!important}
 

@@ -1,4 +1,4 @@
-/* 东哥影视 iPadOS 1:1 复刻 —— 前端业务逻辑
+/* 东哥影视 iPadOS 1:1 复刻 —— 前端业务逻辑 v2
  * 所有加密 API 请求由 main.m 的 DGAPI 原生模块完成（AES/RSA/MD5 精确复刻 ze/e.smali）。
  */
 (function () {
@@ -12,7 +12,6 @@
   var NEW_KEY = 'abcdefghijklmnop';
   var NAV = [], TABS = [], curTab = 1, curNav = 'home';
   var pageStack = [];
-  var cache = {};
 
   window.__dgResp = function (id, str) {
     var f = pending[id];
@@ -33,16 +32,12 @@
       Object.keys(params || {}).forEach(function (k) {
         if (params[k] !== undefined && params[k] !== null) norm[k] = String(params[k]);
       });
-      var msg = {
-        op: 'api', id: id, path: path,
-        params: norm,
-        token: ('token' in opt) ? opt.token : null,
-        host: opt.host || HOST
-      };
+      var msg = { op: 'api', id: id, path: path, params: norm, host: opt.host || HOST };
+      // 只传字符串 token，避免 WKWebView 把 null 转成 NSNull 导致签名里出现 <null>
+      if (typeof opt.token === 'string') msg.token = opt.token;
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tboxBridge) {
         window.webkit.messageHandlers.tboxBridge.postMessage(msg);
       } else {
-        // 本地 Chrome 调试：走 tools/testserver.js 的 /api 代理
         fetch('/api', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -73,10 +68,10 @@
     var d = document.createElement('div');
     d.className = 'toast'; d.textContent = msg;
     document.body.appendChild(d);
-    setTimeout(function () { if (d.parentNode) d.remove(); }, 2200);
+    setTimeout(function () { if (d.parentNode) d.remove(); }, 2400);
   }
   function img(u, cls) {
-    return '<img class="' + (cls || '') + '" loading="lazy" src="' + esc(u || '') + '" onerror="this.style.opacity=\'0.15\'">';
+    return '<img class="' + (cls || '') + '" src="' + esc(u || '') + '" onerror="this.style.opacity=\'0.15\'">';
   }
   function card(v, sub) {
     var title = v.c_name || v.vod_name || v.name || v.vod_title || '';
@@ -86,12 +81,40 @@
     if (!badge || badge === '0' || /^全0集/.test(badge)) badge = '';
     var s = sub || v.cf_name || v.new_continue || v.vod_year || '';
     if (s === '0' || /^全0集/.test(s)) s = v.vod_year || '';
-    return '<div class="card" data-vod="' + esc(v.vod_id || v.id || '') + '">' +
+    var vid = v.vod_id || v.id || '';
+    return '<div class="card" data-vod="' + esc(vid) + '">' +
       '<div class="poster">' + img(pic) +
       (score && score !== '0' ? '<span class="score">' + esc(score) + '</span>' : '') +
       (badge && !sub ? '<span class="badge">' + esc(badge).slice(0, 10) + '</span>' : '') +
       '</div><div class="name">' + esc(title) + '</div>' +
       (s ? '<div class="sub">' + esc(s) + '</div>' : '') + '</div>';
+  }
+  function rowsHtml(rows) {
+    return (rows || []).map(function (s) {
+      return '<div class="section"><div class="section-head"><div class="section-title">' +
+        esc(s.type || '') + '</div></div>' +
+        '<div class="row">' + (s.list || []).map(function (v) { return card(v); }).join('') + '</div></div>';
+    }).join('');
+  }
+  function failHtml(msg, retryId) {
+    return '<div class="empty">' + esc(msg || '加载失败') +
+      (retryId ? '<br><br><button class="qbtn" id="' + esc(retryId) + '">点击重试</button>' : '') + '</div>';
+  }
+
+  /* 不依赖 Element.closest，兼容 iOS 13 WKWebView */
+  function ancestor(el, test) {
+    var n = el;
+    while (n && n !== document) {
+      if (n.nodeType === 1 && test(n)) return n;
+      n = n.parentNode;
+    }
+    return null;
+  }
+  function hasAttr(attr) {
+    return function (n) { return n.hasAttribute(attr); };
+  }
+  function hasClass(cls) {
+    return function (n) { return n.classList && n.classList.contains(cls); };
   }
 
   /* ---------- 启动与登录 ---------- */
@@ -143,12 +166,12 @@
     $('bottom').innerHTML = h;
   }
 
-  /* ---------- 首页 ---------- */
+  /* ---------- 首页 / 分类 ---------- */
   function renderTabs() {
     var h = '';
     TABS.forEach(function (t) {
       var pid = t.pid != null ? t.pid : 1;
-      h += '<div class="tab' + (pid === curTab ? ' active' : '') + '" data-pid="' + esc(pid) +
+      h += '<div class="tab' + (Number(pid) === Number(curTab) ? ' active' : '') + '" data-pid="' + esc(pid) +
         '" data-type="' + esc(t.type || '') + '">' + esc(t.name) + '</div>';
     });
     $('tabs').innerHTML = h;
@@ -164,19 +187,20 @@
   }
 
   async function loadTab(pid) {
+    pid = Number(pid);
     curTab = pid;
     var el = $('main');
     el.innerHTML = '<div class="loading"><span class="spinner"></span>加载中…</div>';
     el.scrollTop = 0;
-    var tab = TABS.filter(function (t) { return t.pid === pid; })[0] || {};
+    var tab = TABS.filter(function (t) { return Number(t.pid) === pid; })[0] || {};
     if (tab.type === 'oneLive' && tab.extra) {
       el.innerHTML = '<div class="empty">直播频道：' + esc(tab.extra) + '</div>';
       return;
     }
+
+    var h = '';
     if (pid === 1) {
       var bR = await api('App/IndexList/choiceList', { pid: 1 }, { token: TOKEN });
-      var hR = await api('App/IndexList/index', { pid: 1 }, { token: TOKEN });
-      var h = '';
       var banners = (bR && bR.code === 200 && bR.data && bR.data.list) || [];
       if (banners.length) {
         h += '<div class="banner">' + banners.slice(0, 8).map(function (v) {
@@ -185,36 +209,29 @@
         }).join('') + '</div><div class="banner-dots">' +
           banners.slice(0, 8).map(function (_, i) { return '<span class="dot' + (i === 0 ? ' on' : '') + '"></span>'; }).join('') + '</div>';
       }
-      var rows = (hR && hR.code === 200 && hR.data && hR.data.list) || [];
-      if (!rows.length) {
-        h += '<div class="empty">暂无数据，点击重试</div>';
-      } else {
-        rows.forEach(function (s) {
-          h += '<div class="section"><div class="section-head"><div class="section-title">' +
-            esc(s.type || '') + '</div><div class="section-more" data-more="' + esc(s.t_id || s.pid || '') +
-            '" data-pid="' + esc(s.parent_id || s.pid || 1) + '">更多 ›</div></div>' +
-            '<div class="row">' + (s.list || []).map(function (v) { return card(v); }).join('') + '</div></div>';
-        });
-      }
-      el.innerHTML = h;
-    } else {
-      var r = await api('App/IndexList/indexList', { pid: pid, page: 1 }, { token: TOKEN });
-      var list = (r && r.code === 200 && r.data && r.data.list) || [];
-      var out = '<div class="section"><div class="section-head"><div class="section-title">' +
-        esc(tab.name || '分类') + '</div><div class="section-more">共 ' +
-        ((r && r.data && r.data.total) || list.length) + ' 部</div></div></div>';
-      if (!list.length) {
-        var r2 = await api('App/IndexList/index', { pid: pid }, { token: TOKEN });
-        var rows2 = (r2 && r2.code === 200 && r2.data && r2.data.list) || [];
-        rows2.forEach(function (s) {
-          out += '<div class="section"><div class="section-title">' + esc(s.type || '') + '</div>' +
-            '<div class="row">' + (s.list || []).map(function (v) { return card(v); }).join('') + '</div></div>';
-        });
-      } else {
-        out += '<div class="grid">' + list.map(function (v) { return card(v); }).join('') + '</div>';
-      }
-      el.innerHTML = out || '<div class="empty">暂无内容</div>';
     }
+
+    // 所有分类统一先走 App/IndexList/index（与热门一致），失败再尝试 indexList
+    var r = await api('App/IndexList/index', { pid: pid }, { token: TOKEN });
+    var rows = (r && r.code === 200 && r.data && Array.isArray(r.data.list)) ? r.data.list : [];
+    if (rows.length) {
+      h += rowsHtml(rows);
+    } else {
+      var r2 = await api('App/IndexList/indexList', { pid: pid, page: 1 }, { token: TOKEN });
+      var list = (r2 && r2.code === 200 && r2.data && Array.isArray(r2.data.list)) ? r2.data.list : [];
+      if (list.length) {
+        h += '<div class="section"><div class="section-head"><div class="section-title">' +
+          esc(tab.name || '全部影片') + '</div><div class="section-more">共 ' +
+          esc(r2.data.total || list.length) + ' 部</div></div></div>' +
+          '<div class="grid">' + list.map(function (v) { return card(v); }).join('') + '</div>';
+      } else {
+        h += failHtml('「' + (tab.name || '该分类') + '」加载失败：' +
+          ((r && r.msg) || (r2 && r2.msg) || '暂无数据'), 'retryTab');
+      }
+    }
+    el.innerHTML = h;
+    var rb = $('retryTab');
+    if (rb) rb.addEventListener('click', function () { loadTab(pid); });
   }
 
   /* ---------- 频道页 ---------- */
@@ -242,9 +259,9 @@
         if (Array.isArray(r.data)) list = r.data;
         else if (r.data && Array.isArray(r.data.list)) list = r.data.list;
       }
-      if (list.length) {
-        h += '<div class="grid">' + list.filter(function (v) { return v.vod_id || v.c_pic || v.vod_pic; })
-          .map(function (v) { return card(v); }).join('') + '</div>';
+      var cards = list.filter(function (v) { return v.vod_id || v.c_pic || v.vod_pic; });
+      if (cards.length) {
+        h += '<div class="grid">' + cards.map(function (v) { return card(v); }).join('') + '</div>';
       } else {
         h += '<div class="empty">' + esc(title) + '频道暂未开放数据</div>';
       }
@@ -255,11 +272,11 @@
   }
 
   async function showMy() {
-    var h = '<div class="section"><div class="section-head"><div class="section-title">观看历史</div>' +
-      '<div class="section-more" id="clearHist">清空</div></div></div><div id="histBox" class="loading"><span class="spinner"></span>加载中…</div>' +
+    var h = '<div class="section"><div class="section-head"><div class="section-title">观看历史</div></div></div>' +
+      '<div id="histBox" class="loading"><span class="spinner"></span>加载中…</div>' +
       '<div class="section"><div class="section-head"><div class="section-title">我的收藏</div></div></div>' +
       '<div id="favBox" class="loading"><span class="spinner"></span>加载中…</div>' +
-      '<div class="section"><div class="section-title">关于</div><div class="desc">东哥影视 3.0.6.3.1 · iPadOS 复刻版<br>设备号：' + esc(OLD_KEY.slice(0, 12)) + '…</div></div>';
+      '<div class="section"><div class="section-title">关于</div><div class="desc">东哥影视 3.0.6.3.1 · iPadOS 复刻版</div></div>';
     $('main').innerHTML = h;
     var hr = await api('App/UserHistory/index', { page: 1, limit: 30 }, { token: TOKEN });
     var hl = (hr && hr.code === 200 && hr.data && hr.data.list) || [];
@@ -322,20 +339,27 @@
     $('kwGo').addEventListener('click', function () { doSearch($('kwInput').value.trim()); });
     $('kwInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch($('kwInput').value.trim()); });
     d.querySelectorAll('.chip').forEach(function (c) {
-      c.addEventListener('click', function () { doSearch(c.dataset.kw); });
+      c.addEventListener('click', function () { doSearch(c.getAttribute('data-kw')); });
     });
   }
 
   /* ---------- 详情与播放 ---------- */
   async function showDetail(vodId) {
+    vodId = String(vodId || '');
     if (!vodId) return;
     var d = openPage('影片详情', '<div class="loading"><span class="spinner"></span>加载中…</div>');
+    var bodyEl = d.querySelector('.page-body');
     var t = String(Math.floor(Date.now() / 1000));
     var r = await api('App/IndexPlay/playInfo',
-      { vod_id: String(vodId), token: TOKEN, token_id: TOKEN_ID, mobile_time: t },
+      { vod_id: vodId, token: TOKEN, token_id: TOKEN_ID, mobile_time: t },
       { token: TOKEN });
     if (!r || r.code !== 200 || !r.data || !r.data.vodInfo) {
-      d.querySelector('.page-body').innerHTML = '<div class="empty">详情加载失败：' + esc(r && r.msg) + '</div>';
+      bodyEl.innerHTML = failHtml('详情加载失败：' + ((r && r.msg) || '请重试'), 'retryDetail');
+      $('retryDetail').addEventListener('click', function () {
+        pageStack = pageStack.filter(function (x) { return x !== d; });
+        d.remove();
+        showDetail(vodId);
+      });
       return;
     }
     var v = r.data.vodInfo;
@@ -359,10 +383,9 @@
       body += '<div class="section"><div class="section-title">相关推荐</div></div>' +
         '<div class="row">' + recs.map(function (x) { return card(x); }).join('') + '</div>';
     }
-    d.querySelector('.page-body').innerHTML = body;
+    bodyEl.innerHTML = body;
 
-    // 拉取清晰度与播放地址
-    var qR = await api('App/Resource/Vod/vurlDetail', { vurl_id: String(vodId) }, { token: TOKEN });
+    var qR = await api('App/Resource/Vod/vurlDetail', { vurl_id: vodId }, { token: TOKEN });
     var urls = (qR && qR.code === 200 && Array.isArray(qR.data)) ? qR.data : [];
     var sel = urls.length ? urls[0] : null;
     var qbox = $('qualityBox');
@@ -373,54 +396,57 @@
     qbox.querySelectorAll('.qbtn').forEach(function (b) {
       b.addEventListener('click', function () {
         qbox.querySelectorAll('.qbtn').forEach(function (x) { x.classList.remove('on'); });
-        b.classList.add('on'); sel = urls[Number(b.dataset.i)];
+        b.classList.add('on'); sel = urls[Number(b.getAttribute('data-i'))];
       });
     });
 
-    function doPlay() {
+    $('playBtn').addEventListener('click', function () {
       if (!sel || !sel.url) { toast('暂无可播放地址'); return; }
       var title = (v.vod_name || '') + (urls.length > 1 ? ' · ' + (sel.name || sel.resolution) : '');
       bridge('playvideo', { url: sel.url, title: title, referer: HOST, ua: 'okhttp/3.15', rate: 1 });
       api('App/UserHistory/add', {
-        token: TOKEN, token_id: TOKEN_ID, vod_id: String(vodId),
+        token: TOKEN, token_id: TOKEN_ID, vod_id: vodId,
         play_title: title, play_url: sel.url, totaltime: '0', nowtime: '0', episode: ''
       }, { token: TOKEN });
-    }
-    $('playBtn').addEventListener('click', doPlay);
+    });
     $('favBtn2').addEventListener('click', function () {
-      api('App/UserCollect/add', { token: TOKEN, token_id: TOKEN_ID, vod_id: String(vodId) }, { token: TOKEN })
+      api('App/UserCollect/add', { token: TOKEN, token_id: TOKEN_ID, vod_id: vodId }, { token: TOKEN })
         .then(function (res) {
           if (res && res.code === 200) { $('favBtn2').textContent = '★ 已收藏'; toast('已加入收藏'); }
-          else toast(res && res.msg || '收藏失败');
+          else toast((res && res.msg) || '收藏失败');
         });
     });
   }
 
-  /* ---------- 全局事件委托 ---------- */
+  /* ---------- 全局事件委托（手动向上查找，兼容 iOS 13） ---------- */
   document.addEventListener('click', function (e) {
-    var vod = e.target.closest('[data-vod]');
-    if (vod) { showDetail(vod.dataset.vod); return; }
-    var tab = e.target.closest('.tab');
+    var target = (e.target && e.target.nodeType === 1) ? e.target : (e.target ? e.target.parentNode : null);
+    if (!target) return;
+
+    var vod = ancestor(target, hasAttr('data-vod'));
+    if (vod) { showDetail(vod.getAttribute('data-vod')); return; }
+
+    var tab = ancestor(target, hasClass('tab'));
     if (tab) {
-      $('tabs').querySelectorAll('.tab').forEach(function (x) { x.classList.remove('active'); });
+      var allTabs = $('tabs').querySelectorAll('.tab');
+      for (var i = 0; i < allTabs.length; i++) allTabs[i].classList.remove('active');
       tab.classList.add('active');
-      loadTab(Number(tab.dataset.pid));
+      loadTab(Number(tab.getAttribute('data-pid')));
       return;
     }
-    var nav = e.target.closest('[data-nav]');
+
+    var nav = ancestor(target, hasAttr('data-nav'));
     if (nav) {
-      var n = NAV.filter(function (x) { return x.type === nav.dataset.nav; })[0] || { type: nav.dataset.nav };
+      var type = nav.getAttribute('data-nav');
+      var n = NAV.filter(function (x) { return x.type === type; })[0] || { type: type };
       if (n.type === 'home') showHome();
       else showChannel(n);
       return;
     }
-    var more = e.target.closest('[data-more]');
-    if (more) {
-      var mp = Number(more.dataset.pid || curTab);
-      loadTab(mp);
-      toast('已切换到该分类');
-    }
-  });
+
+    var more = ancestor(target, hasAttr('data-more'));
+    if (more) { loadTab(Number(more.getAttribute('data-pid') || curTab)); }
+  }, false);
 
   $('brandBtn').addEventListener('click', showHome);
   $('searchBtn').addEventListener('click', showSearch);
@@ -435,5 +461,6 @@
     var q = new URLSearchParams(location.search);
     if (q.get('vod')) showDetail(q.get('vod'));
     else if (q.get('search')) showSearch();
+    else if (q.get('tab')) loadTab(Number(q.get('tab')));
   });
 })();
