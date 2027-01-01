@@ -70,6 +70,10 @@
     document.body.appendChild(d);
     setTimeout(function () { if (d.parentNode) d.remove(); }, 2400);
   }
+  /* 内联 onclick 参数转义，避免破坏 HTML 属性 */
+  function jsq(s) {
+    return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  }
   function img(u, cls) {
     return '<img class="' + (cls || '') + '" src="' + esc(u || '') + '" onerror="this.style.opacity=\'0.15\'">';
   }
@@ -82,7 +86,7 @@
     var s = sub || v.cf_name || v.new_continue || v.vod_year || '';
     if (s === '0' || /^全0集/.test(s)) s = v.vod_year || '';
     var vid = v.vod_id || v.id || '';
-    return '<div class="card" data-vod="' + esc(vid) + '">' +
+    return '<div class="card" data-vod="' + esc(vid) + '" onclick="__tapVod(\'' + jsq(vid) + '\')">' +
       '<div class="poster">' + img(pic) +
       (score && score !== '0' ? '<span class="score">' + esc(score) + '</span>' : '') +
       (badge && !sub ? '<span class="badge">' + esc(badge).slice(0, 10) + '</span>' : '') +
@@ -98,7 +102,8 @@
   }
   function failHtml(msg, retryId) {
     return '<div class="empty">' + esc(msg || '加载失败') +
-      (retryId ? '<br><br><button class="qbtn" id="' + esc(retryId) + '">点击重试</button>' : '') + '</div>';
+      (retryId ? '<br><br><button class="qbtn" id="' + esc(retryId) +
+        '" onclick="__retryCur()">点击重试</button>' : '') + '</div>';
   }
 
   /* 不依赖 Element.closest，兼容 iOS 13 WKWebView */
@@ -159,7 +164,8 @@
   function renderBottom() {
     var h = '';
     NAV.forEach(function (n) {
-      h += '<div class="nav-item' + (n.type === curNav ? ' active' : '') + '" data-nav="' + esc(n.type) + '">' +
+      h += '<div class="nav-item' + (n.type === curNav ? ' active' : '') + '" data-nav="' + esc(n.type) +
+        '" onclick="__tapNav(\'' + jsq(n.type) + '\')">' +
         (n.ico_normal ? img(n.ico_active || n.ico_normal) : '') +
         '<span>' + esc(n.title) + '</span></div>';
     });
@@ -172,7 +178,7 @@
     TABS.forEach(function (t) {
       var pid = t.pid != null ? t.pid : 1;
       h += '<div class="tab' + (Number(pid) === Number(curTab) ? ' active' : '') + '" data-pid="' + esc(pid) +
-        '" data-type="' + esc(t.type || '') + '">' + esc(t.name) + '</div>';
+        '" data-type="' + esc(t.type || '') + '" onclick="__tapTab(' + Number(pid) + ')">' + esc(t.name) + '</div>';
     });
     $('tabs').innerHTML = h;
   }
@@ -204,7 +210,8 @@
       var banners = (bR && bR.code === 200 && bR.data && bR.data.list) || [];
       if (banners.length) {
         h += '<div class="banner">' + banners.slice(0, 8).map(function (v) {
-          return '<div class="banner-item" data-vod="' + esc(v.vod_id) + '">' +
+          return '<div class="banner-item" data-vod="' + esc(v.vod_id) +
+            '" onclick="__tapVod(\'' + jsq(v.vod_id) + '\')">' +
             img(v.c_pic || v.vod_pic) + '<div class="cap">' + esc(v.c_name || v.vod_name) + '</div></div>';
         }).join('') + '</div><div class="banner-dots">' +
           banners.slice(0, 8).map(function (_, i) { return '<span class="dot' + (i === 0 ? ' on' : '') + '"></span>'; }).join('') + '</div>';
@@ -282,7 +289,8 @@
     var hl = (hr && hr.code === 200 && hr.data && hr.data.list) || [];
     $('histBox').innerHTML = hl.length
       ? hl.map(function (v) {
-          return '<div class="hist-item" data-vod="' + esc(v.vod_id) + '">' +
+          return '<div class="hist-item" data-vod="' + esc(v.vod_id) +
+            '" onclick="__tapVod(\'' + jsq(v.vod_id) + '\')">' +
             img(v.vod_pic || v.pic) + '<div class="hi"><b>' + esc(v.vod_name || v.play_title || '') +
             '</b><span>' + esc(v.play_title || '') + ' · ' + esc(v.add_time || '') + '</span></div></div>';
         }).join('')
@@ -418,40 +426,75 @@
     });
   }
 
-  /* ---------- 全局事件委托（手动向上查找，兼容 iOS 13） ---------- */
-  document.addEventListener('click', function (e) {
-    var target = (e.target && e.target.nodeType === 1) ? e.target : (e.target ? e.target.parentNode : null);
-    if (!target) return;
-
-    var vod = ancestor(target, hasAttr('data-vod'));
-    if (vod) { showDetail(vod.getAttribute('data-vod')); return; }
-
-    var tab = ancestor(target, hasClass('tab'));
-    if (tab) {
-      var allTabs = $('tabs').querySelectorAll('.tab');
-      for (var i = 0; i < allTabs.length; i++) allTabs[i].classList.remove('active');
-      tab.classList.add('active');
-      loadTab(Number(tab.getAttribute('data-pid')));
-      return;
+  /* ---------- 内联 onclick 入口（iOS WKWebView 对无 onclick 属性的 div 会抑制 click 事件） ---------- */
+  window.__tapVod = function (id) { toast('正在打开…'); showDetail(id); };
+  window.__tapTab = function (pid) {
+    var allTabs = $('tabs').querySelectorAll('.tab');
+    for (var i = 0; i < allTabs.length; i++) {
+      if (Number(allTabs[i].getAttribute('data-pid')) === Number(pid)) allTabs[i].classList.add('active');
+      else allTabs[i].classList.remove('active');
     }
-
-    var nav = ancestor(target, hasAttr('data-nav'));
-    if (nav) {
-      var type = nav.getAttribute('data-nav');
-      var n = NAV.filter(function (x) { return x.type === type; })[0] || { type: type };
-      if (n.type === 'home') showHome();
-      else showChannel(n);
-      return;
-    }
-
-    var more = ancestor(target, hasAttr('data-more'));
-    if (more) { loadTab(Number(more.getAttribute('data-pid') || curTab)); }
-  }, false);
+    loadTab(Number(pid));
+  };
+  window.__retryCur = function () { loadTab(curTab); };
+  window.__tapNav = function (type) {
+    var n = NAV.filter(function (x) { return x.type === type; })[0] || { type: type };
+    if (n.type === 'home') showHome();
+    else showChannel(n);
+  };
 
   $('brandBtn').addEventListener('click', showHome);
   $('searchBtn').addEventListener('click', showSearch);
   $('historyBtn').addEventListener('click', function () { showMy(); $('histBox').scrollIntoView(); });
   $('favBtn').addEventListener('click', function () { showMy(); $('favBox').scrollIntoView(); });
+
+  /* ---------- 主内容区下拉刷新 ---------- */
+  function setupPullRefresh() {
+    var main = $('main');
+    var startY = 0, pulling = false, activated = false, tip = null;
+    function showTip(txt) {
+      if (!tip) {
+        tip = document.createElement('div');
+        tip.className = 'refresh-tip';
+        main.parentNode.insertBefore(tip, main);
+      }
+      tip.textContent = txt;
+      tip.classList.add('show');
+    }
+    function hideTip() {
+      if (tip) { tip.classList.remove('show'); }
+    }
+    main.addEventListener('touchstart', function (e) {
+      if (main.scrollTop > 2 || !e.touches || e.touches.length !== 1) return;
+      startY = e.touches[0].clientY;
+      pulling = true; activated = false;
+    }, { passive: true });
+    main.addEventListener('touchmove', function (e) {
+      if (!pulling || !e.touches || e.touches.length !== 1) return;
+      var dy = e.touches[0].clientY - startY;
+      if (dy > 55 && main.scrollTop <= 2) {
+        if (!activated) { activated = true; showTip('松开立即刷新'); }
+      } else if (activated && dy < 30) {
+        activated = false; hideTip();
+      }
+    }, { passive: true });
+    main.addEventListener('touchend', function () {
+      if (!pulling) return;
+      pulling = false;
+      if (activated) {
+        activated = false;
+        showTip('正在刷新…');
+        if (curNav === 'home') loadTab(curTab);
+        else if (curNav === 'my') showMy();
+        else {
+          var n = NAV.filter(function (x) { return x.type === curNav; })[0] || { type: curNav };
+          showChannel(n);
+        }
+        setTimeout(hideTip, 900);
+      } else hideTip();
+    }, { passive: true });
+  }
+  setupPullRefresh();
 
   window.__tbNativeError = function (m) { toast('播放失败：' + m); };
   window.__tbNativeClosed = function () {};
