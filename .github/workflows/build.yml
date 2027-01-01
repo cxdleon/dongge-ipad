@@ -1,0 +1,25 @@
+name: Build DongGe iPad IPA
+
+on:
+  push:
+    branches: [ master ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      
+    - name: Build IPA
+      run: |
+        chmod +x build_ipa.sh
+        ./build_ipa.sh
+        
+    - name: Upload IPA
+      uses: actions/upload-artifact@v4
+      with:
+        name: dongge-ipad-ipa
+        path: dongge-ipad-adhoc.ipa
+        if-no-files-found: error

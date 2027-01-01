@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>东哥影视</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="splash" class="splash">
+  <img src="assets/splash_top.png" class="splash-logo" alt="东哥影视">
+  <img src="assets/splash_bottom.png" class="splash-bottom" alt="">
+  <div class="splash-tip">正在连接影视服务器…</div>
+</div>
+
+<div id="app" class="app hidden">
+  <header id="topbar" class="topbar">
+    <div class="brand" id="brandBtn">
+      <img src="assets/wordmark.png" alt="东哥影视">
+    </div>
+    <div class="search-pill" id="searchBtn">
+      <span class="search-ico">⌕</span>
+      <span class="search-hint">搜索影片、演员、导演</span>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn" id="historyBtn" title="观看历史">◷</button>
+      <button class="icon-btn" id="favBtn" title="我的收藏">☆</button>
+    </div>
+  </header>
+
+  <nav id="tabs" class="tabs"></nav>
+
+  <main id="main" class="main"></main>
+
+  <footer id="bottom" class="bottom"></footer>
+</div>
+
+<div id="page" class="page hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
