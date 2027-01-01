@@ -340,10 +340,12 @@
     }
     var v = r.data.vodInfo;
     var tags = Array.isArray(v.videoTag) ? v.videoTag : [];
+    var cont = v.new_continue || v.vod_continu || '';
+    if (cont === '0') cont = '';
     var body = '<div class="detail-hero">' + img(v.vod_pic || v.pic, 'poster') +
       '<div class="detail-info"><h1>' + esc(v.vod_name || '') + '</h1>' +
       '<div class="meta">评分 ' + esc(v.vod_scroe || '—') + ' · ' + esc(v.vod_year || '') +
-      ' · ' + esc(v.vod_area || '') + '<br>' + esc(v.new_continue || v.vod_continu || '') +
+      ' · ' + esc(v.vod_area || '') + (cont ? '<br>' + esc(cont) : '') +
       '<br>导演：' + esc(v.vod_director || '—') + '</div>' +
       (tags.length ? '<div class="tags">' + tags.map(function (x) { return '<span class="tag">' + esc(x) + '</span>'; }).join('') + '</div>' : '') +
       '</div></div>' +
@@ -429,5 +431,9 @@
   window.__tbNativeClosed = function () {};
   window.__tbNativeEnded = function () {};
 
-  boot();
+  boot().then(function () {
+    var q = new URLSearchParams(location.search);
+    if (q.get('vod')) showDetail(q.get('vod'));
+    else if (q.get('search')) showSearch();
+  });
 })();
