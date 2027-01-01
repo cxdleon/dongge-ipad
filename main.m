@@ -871,6 +871,7 @@ static NSString *DGFormEscape(NSString *s) {
 
 @interface TBViewController ()
 - (void)retryPlayForVodId:(NSString *)vodId
+                   vurlId:(NSString *)vurlId
                  referer:(NSString *)referer
                       ua:(NSString *)ua
                     rate:(float)rate
@@ -1148,6 +1149,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     NSString *url = [b[@"url"] isKindOfClass:[NSString class]] ? b[@"url"] : @"";
     if (!url.length) return;
     NSString *vodId = [b[@"vodId"] isKindOfClass:[NSString class]] ? b[@"vodId"] : @"";
+    NSString *vurlId = [b[@"vurlId"] isKindOfClass:[NSString class]] ? b[@"vurlId"] : @"";
     NSString *referer = [b[@"referer"] isKindOfClass:[NSString class]] ? b[@"referer"] : @"";
     /* CDN 会按 Referer 分流：带 API 域名 Referer 时 vd.wmvbo.com 会 302 到
      * 无 DNS 的 app.wanglaoshi.xn--fiqs8s/hls2/index.m3u8，导致 AVPlayer 报主机名错误。
@@ -1171,25 +1173,28 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
     /* 兜底：服务端偶尔仍返回无 DNS 记录的占位域名，自动重取 vurlDetail。
      * v6 起每台设备独立注册真实 deviceId，正常应直接拿到 vd.wmvbo.com CDN。 */
-    NSLog(@"[TVDB] 播放地址主机不可解析，自动重取片源 vodId=%@ url=%@", vodId, url);
+    NSLog(@"[TVDB] 播放地址主机不可解析，自动重取片源 vodId=%@ vurlId=%@ url=%@", vodId, vurlId, url);
     [self notifyPlayError:@"片源服务器返回无效地址，正在自动重取…"];
-    [self retryPlayForVodId:vodId referer:referer ua:ua rate:rate title:title attempt:0];
+    [self retryPlayForVodId:vodId vurlId:vurlId referer:referer ua:ua rate:rate title:title attempt:0];
 }
 
 - (void)retryPlayForVodId:(NSString *)vodId
+                   vurlId:(NSString *)vurlId
                  referer:(NSString *)referer
                       ua:(NSString *)ua
                     rate:(float)rate
                    title:(NSString *)title
                  attempt:(int)attempt {
-    if (!vodId.length || attempt >= 4) {
+    /* v8: 必须使用 Vurl/show 返回的真实 vurl_id，不能用 d_id(vodId)，否则会取到别的影片 */
+    NSString *lookupId = vurlId.length ? vurlId : vodId;
+    if (!lookupId.length || attempt >= 4) {
         [self notifyPlayError:@"片源仍返回 P2P 占位域名，请删除 App 重装以重新注册独立设备号后重试"];
         return;
     }
     NSString *host = (attempt % 2 == 0) ? @"https://api.anctjd.com" : @"https://api.nstpsw.com";
     __weak typeof(self) ws = self;
     [[DGAPI shared] request:@"App/Resource/Vod/vurlDetail"
-                     params:@{@"vurl_id": vodId}
+                     params:@{@"vurl_id": lookupId}
                       token:nil
                        host:host
                      reqId:@0
@@ -1207,7 +1212,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         double d = delays[MIN(attempt, 3)];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            [ws retryPlayForVodId:vodId referer:referer ua:ua rate:rate title:title attempt:attempt + 1];
+            [ws retryPlayForVodId:vodId vurlId:vurlId referer:referer ua:ua rate:rate title:title attempt:attempt + 1];
         });
     }];
 }

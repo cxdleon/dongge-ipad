@@ -1,7 +1,7 @@
 @font-face{font-family:DIN;src:url('assets/DIN-Bold.otf') format('opentype');font-weight:700}
 /* iOS 13 兼容：不用 inset、不用 flex gap、不用 aspect-ratio、不在 * 上设 touch-action */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-.card,.banner-item,.tab,.nav-item,.chip,.hist-item,.qbtn,.btn,.back,.icon-btn,.refresh-btn,.search-pill,.brand{cursor:pointer}
+.card,.banner-item,.tab,.nav-item,.chip,.hist-item,.qbtn,.epbtn,.btn,.back,.icon-btn,.refresh-btn,.search-pill,.brand{cursor:pointer}
 html,body{margin:0;padding:0;height:100%;background:#121212;color:#fff;font-family:-apple-system,PingFangSC,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden}
 .hidden{display:none!important}
 
@@ -94,6 +94,11 @@ html,body{margin:0;padding:0;height:100%;background:#121212;color:#fff;font-fami
 .qbtn{padding:7px 14px;border-radius:6px;background:#222;color:#aaa;font-size:13px;border:0;white-space:nowrap}
 .qbtn+.qbtn{margin-left:8px}
 .qbtn.on{background:#00c8ff;color:#001;font-weight:700}
+.episode-box{padding:4px 16px 0}
+.episode-grid{display:flex;flex-wrap:wrap;max-height:210px;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:8px 0 4px}
+.epbtn{padding:8px 12px;border-radius:6px;background:#202026;color:#bbb;font-size:13px;border:1px solid #2c2c34;margin:0 8px 8px 0;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.epbtn.on{background:#00c8ff;color:#001;font-weight:700;border-color:#00c8ff}
+.epbtn.vip{color:#ffc63d}
 
 .search-box{display:flex;padding:12px 16px}
 .search-box input{flex:1;height:40px;background:#1f1f1f;border:1px solid #303030;border-radius:8px;color:#fff;padding:0 12px;font-size:14px;outline:none}

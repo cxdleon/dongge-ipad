@@ -370,7 +370,26 @@
     });
   }
 
-  /* ---------- 详情与播放 ---------- */
+  /* ---------- 详情与播放 ----------
+   * v8: 精确复刻 Android 播放链路（PlayerActivity.j7 / PlayerModel.Y）：
+   *   App/Resource/Vod/showOne {d_id} -> vurl_clouds[].id
+   *   App/Resource/Vurl/show {vurl_cloud_id, vod_d_id} -> list[].id 才是真实 vurl_id
+   *   App/Resource/VurlDetail/showOne {vod_id,domain_type,vurl_id,resolution,type} -> 真实 m3u8
+   * 之前把 d_id 当作 vurl_id 直接查 Vod/vurlDetail，取到的是另一部片子的资源，导致内容错位。
+   */
+  function parseParam(p) {
+    var m = {};
+    String(p || '').split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) m[kv.slice(0, i)] = kv.slice(i + 1);
+    });
+    return m;
+  }
+  var VURL_ITEMS = [];
+  var VURL_SELECTED = 0;
+  var ACTIVE_URLS = [];
+  var ACTIVE_URL = null;
+
   async function showDetail(vodId) {
     vodId = String(vodId || '');
     if (!vodId) return;
@@ -380,6 +399,7 @@
     var r = await api('App/IndexPlay/playInfo',
       { vod_id: vodId, token: TOKEN, token_id: TOKEN_ID, mobile_time: t },
       { token: TOKEN });
+    if (pageStack.indexOf(d) < 0) return;
     if (!r || r.code !== 200 || !r.data || !r.data.vodInfo) {
       bodyEl.innerHTML = failHtml('详情加载失败：' + ((r && r.msg) || '请重试'), 'retryDetail');
       $('retryDetail').addEventListener('click', function () {
@@ -404,6 +424,7 @@
       esc(v.vod_use_content || '暂无简介') + '</div>' +
       '<div class="btn-row"><button class="btn primary" id="playBtn">▶ 立即播放</button>' +
       '<button class="btn secondary" id="favBtn2">☆ 收藏</button></div>' +
+      '<div id="episodeBox" class="episode-box"></div>' +
       '<div id="qualityBox" class="quality-row"></div>';
     var recs = r.data.recommendVod || [];
     if (recs.length) {
@@ -412,31 +433,126 @@
     }
     bodyEl.innerHTML = body;
 
-    var qR = await api('App/Resource/Vod/vurlDetail', { vurl_id: vodId }, { token: TOKEN });
-    var urls = (qR && qR.code === 200 && Array.isArray(qR.data)) ? qR.data : [];
-    var sel = urls.length ? urls[0] : null;
-    var qbox = $('qualityBox');
-    qbox.innerHTML = urls.map(function (u, i) {
-      return '<button class="qbtn' + (i === 0 ? ' on' : '') + '" data-i="' + i + '">' +
-        esc(u.name || u.resolution) + '</button>';
-    }).join('');
-    qbox.querySelectorAll('.qbtn').forEach(function (b) {
-      b.addEventListener('click', function () {
-        qbox.querySelectorAll('.qbtn').forEach(function (x) { x.classList.remove('on'); });
-        b.classList.add('on'); sel = urls[Number(b.getAttribute('data-i'))];
-      });
-    });
+    /* 1) 取线路云 ID（Android: App/Resource/Vod/showOne） */
+    var cloudId = '';
+    var soR = await api('App/Resource/Vod/showOne', { d_id: vodId }, { token: TOKEN });
+    if (pageStack.indexOf(d) < 0) return;
+    var clouds = (soR && soR.code === 200 && soR.data && Array.isArray(soR.data.vurl_clouds))
+      ? soR.data.vurl_clouds : [];
+    var mainCloud = clouds.filter(function (c) { return String(c.state || '').toUpperCase() === 'MAIN'; })[0] || clouds[0];
+    if (mainCloud && mainCloud.id != null) cloudId = String(mainCloud.id);
+
+    /* 2) 取真实剧集/版本列表，每项 id 才是 vurl_id（Android: App/Resource/Vurl/show） */
+    var vlist = [];
+    if (cloudId) {
+      var vshow = await api('App/Resource/Vurl/show',
+        { vurl_cloud_id: cloudId, vod_d_id: vodId }, { token: TOKEN });
+      if (pageStack.indexOf(d) < 0) return;
+      vlist = (vshow && vshow.code === 200 && vshow.data && Array.isArray(vshow.data.list))
+        ? vshow.data.list : [];
+    }
+    VURL_ITEMS = vlist.map(function (it) {
+      var res = it.default_resolution || '1080';
+      var playObj = it.play && (it.play[res] || it.play['1080'] || it.play['720']);
+      var p = (playObj && playObj.param) || it.default_param || '';
+      var m = parseParam(p);
+      if (!m.vurl_id && it.id != null) m.vurl_id = String(it.id);
+      if (!m.vod_d_id) m.vod_d_id = vodId;
+      if (!m.domain_type) m.domain_type = '8';
+      if (!m.resolution) m.resolution = String(res);
+      if (!m.type) m.type = 'play';
+      return {
+        id: String(it.id || ''),
+        title: it.title || '',
+        param: m,
+        vip: String(it.pay_playable || '1') === '0'
+      };
+    }).filter(function (x) { return !!x.param.vurl_id; });
+    VURL_SELECTED = 0;
+    ACTIVE_URLS = [];
+    ACTIVE_URL = null;
+
+    var ebox = $('episodeBox'), qbox = $('qualityBox');
+    if (VURL_ITEMS.length) {
+      var multi = VURL_ITEMS.length > 1;
+      ebox.innerHTML = (multi ? '<div class="section-title">' +
+        (VURL_ITEMS.length > 6 ? '选集' : '版本 / 分集') + '</div>' : '') +
+        '<div class="episode-grid">' + VURL_ITEMS.map(function (it, i) {
+          return '<button class="epbtn' + (i === 0 ? ' on' : '') + (it.vip ? ' vip' : '') +
+            '" data-ei="' + i + '" onclick="__tapItem(' + i + ')">' +
+            esc(it.title || ('第' + (i + 1) + '项')) + '</button>';
+        }).join('') + '</div>';
+    } else {
+      ebox.innerHTML = '<div class="empty">暂无可用片源，请点右上角刷新后重试</div>';
+    }
+
+    window.__tapItem = function (i) {
+      markHandled();
+      if (pageStack.indexOf(d) < 0) return;
+      selectItem(Number(i));
+    };
+    async function selectItem(i) {
+      var it = VURL_ITEMS[i];
+      if (!it) return;
+      VURL_SELECTED = i;
+      var btns = ebox.querySelectorAll('.epbtn');
+      for (var k = 0; k < btns.length; k++) {
+        btns[k].classList.toggle('on', Number(btns[k].getAttribute('data-ei')) === i);
+      }
+      qbox.innerHTML = '<div class="loading"><span class="spinner"></span>获取播放地址…</div>';
+      var p = it.param;
+      /* 3) 与 Android PlayerActivity.j7 等价：用 param 里的真实 vurl_id 取流 */
+      var so = await api('App/Resource/VurlDetail/showOne', {
+        vod_id: p.vod_d_id, domain_type: p.domain_type, vurl_id: p.vurl_id,
+        resolution: p.resolution, type: p.type
+      }, { token: TOKEN });
+      if (pageStack.indexOf(d) < 0) return;
+      ACTIVE_URLS = [];
+      if (so && so.code === 200 && so.data && typeof so.data === 'object' && so.data.url) {
+        ACTIVE_URLS = [{
+          url: so.data.url,
+          name: (so.data.resolution || p.resolution) + 'P',
+          resolution: so.data.resolution || p.resolution
+        }];
+      }
+      if (!ACTIVE_URLS.length) {
+        /* 等价备用：按真实 vurl_id 调 App/Resource/Vod/vurlDetail */
+        var qR = await api('App/Resource/Vod/vurlDetail', { vurl_id: p.vurl_id }, { token: TOKEN });
+        if (pageStack.indexOf(d) < 0) return;
+        ACTIVE_URLS = (qR && qR.code === 200 && Array.isArray(qR.data)) ? qR.data : [];
+      }
+      ACTIVE_URL = ACTIVE_URLS.length ? ACTIVE_URLS[0] : null;
+      if (!ACTIVE_URL || !ACTIVE_URL.url) {
+        qbox.innerHTML = '<div class="empty">' + esc((so && so.msg) || '暂无可播放地址') + '</div>';
+        return;
+      }
+      qbox.innerHTML = ACTIVE_URLS.map(function (u, j) {
+        return '<button class="qbtn' + (j === 0 ? ' on' : '') + '" data-i="' + j +
+          '" onclick="__tapQuality(' + j + ')">' + esc(u.name || u.resolution) + '</button>';
+      }).join('');
+    }
+    window.__tapQuality = function (j) {
+      markHandled();
+      var btns = qbox.querySelectorAll('.qbtn');
+      for (var k = 0; k < btns.length; k++) {
+        btns[k].classList.toggle('on', Number(btns[k].getAttribute('data-i')) === j);
+      }
+      ACTIVE_URL = ACTIVE_URLS[Number(j)] || null;
+    };
+    if (VURL_ITEMS.length) selectItem(0);
 
     $('playBtn').addEventListener('click', function () {
-      if (!sel || !sel.url) { toast('暂无可播放地址'); return; }
-      var title = (v.vod_name || '') + (urls.length > 1 ? ' · ' + (sel.name || sel.resolution) : '');
+      var it = VURL_ITEMS[VURL_SELECTED] || {};
+      if (!ACTIVE_URL || !ACTIVE_URL.url) { toast('暂无可播放地址'); return; }
+      var title = (v.vod_name || '') + (it.title ? ' · ' + it.title : '') +
+        (ACTIVE_URLS.length > 1 ? ' · ' + (ACTIVE_URL.name || ACTIVE_URL.resolution) : '');
       bridge('playvideo', {
-        url: sel.url, vodId: vodId, title: title,
-        referer: PLAY_REFERER, ua: 'okhttp/3.15', rate: 1
+        url: ACTIVE_URL.url, vodId: vodId, vurlId: it.param.vurl_id || vodId,
+        title: title, referer: PLAY_REFERER, ua: 'okhttp/3.15', rate: 1
       });
       api('App/UserHistory/add', {
         token: TOKEN, token_id: TOKEN_ID, vod_id: vodId,
-        play_title: title, play_url: sel.url, totaltime: '0', nowtime: '0', episode: ''
+        play_title: title, play_url: ACTIVE_URL.url, totaltime: '0', nowtime: '0', episode: it.title || ''
       }, { token: TOKEN });
     });
     $('favBtn2').addEventListener('click', function () {
@@ -475,7 +591,7 @@
    * iOS 13 WKWebView 在嵌套滚动容器里可能吞掉 touch→click，
    * 原生把手势坐标传进来，用 getBoundingClientRect 命中最近的可交互元素，
    * 再直接 .click() 触发内联 onclick / addEventListener，绕开触摸分发。 */
-  var TAP_SELECTOR = '[data-vod],[data-pid],[data-nav],.qbtn,.chip,.btn,.back,.icon-btn,.refresh-btn,.section-more,#searchBtn,#brandBtn,#retryTab';
+  var TAP_SELECTOR = '[data-vod],[data-pid],[data-nav],[data-ei],[data-i],.qbtn,.epbtn,.chip,.btn,.back,.icon-btn,.refresh-btn,.section-more,#searchBtn,#brandBtn,#retryTab';
   window.__nativeTap = function (x, y) {
     if (Date.now() - __lastHandled < 500) return 'skip';
     var nodes = document.querySelectorAll(TAP_SELECTOR);
