@@ -619,7 +619,7 @@ static NSString *DGRsaDecrypt(NSString *b64) {
     NSData *inp = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
     if (!inp) return nil;
     CFErrorRef err = NULL;
-    CFDataRef out = SecKeyCreateDecryptedData(k, kSecKeyAlgorithmRSADecryptionPKCS1,
+    CFDataRef out = SecKeyCreateDecryptedData(k, kSecKeyAlgorithmRSAEncryptionPKCS1,
                                               (__bridge CFDataRef)inp, &err);
     if (err) { CFRelease(err); err = NULL; }
     if (!out) return nil;
