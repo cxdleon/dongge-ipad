@@ -809,7 +809,8 @@ static NSString *DGFormEscape(NSString *s) {
 
 @interface TBViewController : UIViewController <WKScriptMessageHandler,
                                                 WKNavigationDelegate,
-                                                WKUIDelegate>
+                                                WKUIDelegate,
+                                                UIGestureRecognizerDelegate>
 @property (nonatomic, strong) WKWebView *web;
 @property (nonatomic, strong) TBPlayer *np;
 @end
@@ -867,6 +868,17 @@ static NSString *DGFormEscape(NSString *s) {
         [wv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
     ]];
 
+    /* iOS 13 WKWebView 在嵌套滚动容器内有 touch→click 丢失的问题：
+     * 挂一个与系统手势并存的原生命中手势，把坐标交给 JS 做兜底分发。
+     * cancelsTouchesInView=NO 保证 WebView 自己的正常点击不受影响。 */
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+                                   initWithTarget:self action:@selector(onWebViewTap:)];
+    tap.delegate = self;
+    tap.cancelsTouchesInView = NO;
+    tap.delaysTouchesBegan = NO;
+    tap.delaysTouchesEnded = NO;
+    [wv addGestureRecognizer:tap];
+
     /* Start loopback server and load from http origin */
     TBHttpServer *srv = [TBHttpServer shared];
     BOOL ok = [srv start];
@@ -888,6 +900,30 @@ static NSString *DGFormEscape(NSString *s) {
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     return UIStatusBarStyleLightContent;
+}
+
+#pragma mark - 原生点击兜底
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)onWebViewTap:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateRecognized) return;
+    CGPoint p = [g locationInView:self.web];
+    /* 延迟 180ms：若 WebView 自身的 click 已正常处理，JS 的 __lastHandled 会拦下兜底，
+     * 避免重复打开详情页；若 click 被吞掉，则由 __nativeTap 命中并 .click() 补发。 */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NSString *js = [NSString stringWithFormat:
+            @"(function(){try{return window.__nativeTap?window.__nativeTap(%.1f,%.1f):'no';}"
+            @"catch(e){return 'err:'+e.message;}})()", p.x, p.y];
+        [self.web evaluateJavaScript:js completionHandler:^(id result, NSError *err) {
+            if (err) NSLog(@"[TVDB] nativeTap error: %@", err.localizedDescription);
+            else NSLog(@"[TVDB] nativeTap(%.0f,%.0f) -> %@", p.x, p.y, result);
+        }];
+    });
 }
 
 - (void)evalJS:(NSString *)js {

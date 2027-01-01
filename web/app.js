@@ -62,6 +62,10 @@
     });
   }
   function $(id) { return document.getElementById(id); }
+  var __lastHandled = 0;
+  function markHandled() { __lastHandled = Date.now(); }
+  /* 仅用于记录「JS 自己已经处理过点击」，不参与事件分发 */
+  document.addEventListener('click', markHandled, true);
   function toast(msg) {
     var old = document.querySelector('.toast');
     if (old) old.remove();
@@ -426,9 +430,14 @@
     });
   }
 
-  /* ---------- 内联 onclick 入口（iOS WKWebView 对无 onclick 属性的 div 会抑制 click 事件） ---------- */
-  window.__tapVod = function (id) { toast('正在打开…'); showDetail(id); };
+  /* ---------- 内联 onclick 入口 ---------- */
+  window.__tapVod = function (id) {
+    markHandled();
+    toast('正在打开…');
+    showDetail(id);
+  };
   window.__tapTab = function (pid) {
+    markHandled();
     var allTabs = $('tabs').querySelectorAll('.tab');
     for (var i = 0; i < allTabs.length; i++) {
       if (Number(allTabs[i].getAttribute('data-pid')) === Number(pid)) allTabs[i].classList.add('active');
@@ -436,17 +445,57 @@
     }
     loadTab(Number(pid));
   };
-  window.__retryCur = function () { loadTab(curTab); };
+  window.__retryCur = function () { markHandled(); loadTab(curTab); };
   window.__tapNav = function (type) {
+    markHandled();
     var n = NAV.filter(function (x) { return x.type === type; })[0] || { type: type };
     if (n.type === 'home') showHome();
     else showChannel(n);
   };
 
+  /* 原生 UITapGestureRecognizer 命中兜底：
+   * iOS 13 WKWebView 在嵌套滚动容器里可能吞掉 touch→click，
+   * 原生把手势坐标传进来，用 getBoundingClientRect 命中最近的可交互元素，
+   * 再直接 .click() 触发内联 onclick / addEventListener，绕开触摸分发。 */
+  var TAP_SELECTOR = '[data-vod],[data-pid],[data-nav],.qbtn,.chip,.btn,.back,.icon-btn,.refresh-btn,.section-more,#searchBtn,#brandBtn,#retryTab';
+  window.__nativeTap = function (x, y) {
+    if (Date.now() - __lastHandled < 500) return 'skip';
+    var nodes = document.querySelectorAll(TAP_SELECTOR);
+    var best = null, bestArea = 1e18;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i], r = n.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        var area = r.width * r.height;
+        if (area < bestArea) { bestArea = area; best = n; }
+      }
+    }
+    if (!best) return 'miss';
+    markHandled();
+    var tag = best.getAttribute('data-vod') || best.getAttribute('data-pid') ||
+              best.getAttribute('data-nav') || best.className || best.id || 'el';
+    bridge('log', { msg: 'nativeTap hit ' + tag + ' area=' + Math.round(bestArea) });
+    best.click();
+    return 'hit:' + tag;
+  };
+
+  function refreshCurrent() {
+    markHandled();
+    toast('正在刷新…');
+    if (curNav === 'home') loadTab(curTab);
+    else if (curNav === 'my') showMy();
+    else {
+      var n = NAV.filter(function (x) { return x.type === curNav; })[0] || { type: curNav };
+      showChannel(n);
+    }
+  }
+  window.__refresh = refreshCurrent;
+
   $('brandBtn').addEventListener('click', showHome);
   $('searchBtn').addEventListener('click', showSearch);
-  $('historyBtn').addEventListener('click', function () { showMy(); $('histBox').scrollIntoView(); });
-  $('favBtn').addEventListener('click', function () { showMy(); $('favBox').scrollIntoView(); });
+  $('historyBtn').addEventListener('click', function () { showMy(); setTimeout(function () { if ($('histBox')) $('histBox').scrollIntoView(); }, 400); });
+  $('favBtn').addEventListener('click', function () { showMy(); setTimeout(function () { if ($('favBox')) $('favBox').scrollIntoView(); }, 400); });
+  $('refreshBtn').addEventListener('click', refreshCurrent);
 
   /* ---------- 主内容区下拉刷新 ---------- */
   function setupPullRefresh() {
@@ -484,12 +533,7 @@
       if (activated) {
         activated = false;
         showTip('正在刷新…');
-        if (curNav === 'home') loadTab(curTab);
-        else if (curNav === 'my') showMy();
-        else {
-          var n = NAV.filter(function (x) { return x.type === curNav; })[0] || { type: curNav };
-          showChannel(n);
-        }
+        refreshCurrent();
         setTimeout(hideTip, 900);
       } else hideTip();
     }, { passive: true });
