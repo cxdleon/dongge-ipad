@@ -31,6 +31,7 @@ xcrun --sdk iphoneos clang \
   -framework CoreMedia \
   -framework CoreFoundation \
   -framework CoreGraphics \
+  -framework Security \
   -o "$APP" main.m
 file "$APP"
 
