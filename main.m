@@ -1149,6 +1149,16 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     if (!url.length) return;
     NSString *vodId = [b[@"vodId"] isKindOfClass:[NSString class]] ? b[@"vodId"] : @"";
     NSString *referer = [b[@"referer"] isKindOfClass:[NSString class]] ? b[@"referer"] : @"";
+    /* CDN 会按 Referer 分流：带 API 域名 Referer 时 vd.wmvbo.com 会 302 到
+     * 无 DNS 的 app.wanglaoshi.xn--fiqs8s/hls2/index.m3u8，导致 AVPlayer 报主机名错误。
+     * 只放行 showMap 下发的播放 Referer，API 域名一律剥离。 */
+    if (referer.length &&
+        ([referer containsString:@"anctjd.com"] || [referer containsString:@"nstpsw.com"] ||
+         [referer containsString:@"wjwyms.com"] || [referer containsString:@"r4u3kw.com"] ||
+         [referer containsString:@"ug2wcj.com"] || [referer containsString:@"127.0.0.1"])) {
+        NSLog(@"[TVDB] drop bad play referer: %@", referer);
+        referer = @"";
+    }
     NSString *ua = [b[@"ua"] isKindOfClass:[NSString class]] ? b[@"ua"] : nil;
     float rate = [b[@"rate"] floatValue];
     if (rate <= 0.01f) rate = 1.0f;

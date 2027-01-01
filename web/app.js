@@ -6,6 +6,10 @@
 
   var seq = 1, pending = {};
   var HOST = 'https://api.anctjd.com';
+  // 播放 CDN 的 Referer 校验：绝不能用 API 域名当 Referer，否则 vd.wmvbo.com
+  // 会 302 到无 DNS 的 app.wanglaoshi.xn--fiqs8s/hls2/index.m3u8。
+  // 启动时从 showMap.referer 取服务端下发值；取不到就留空（空 Referer 实测 200）。
+  var PLAY_REFERER = '';
   var TOKEN = '';
   var TOKEN_ID = '';
   var OLD_KEY = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
@@ -137,6 +141,15 @@
       if (li && li.code === 200 && li.data && li.data.token) {
         TOKEN = li.data.token;
         TOKEN_ID = li.data.token_id || '';
+      }
+    } catch (e) {}
+
+    try {
+      var mapR = await api('App/Resource/Config/showMap',
+        { deviceId: 'ipad-replica', ip: '', code: 'GZ0001' }, { token: TOKEN });
+      if (mapR && mapR.code === 200 && mapR.data &&
+          typeof mapR.data.referer === 'string' && mapR.data.referer.length) {
+        PLAY_REFERER = mapR.data.referer;
       }
     } catch (e) {}
 
@@ -419,7 +432,7 @@
       var title = (v.vod_name || '') + (urls.length > 1 ? ' · ' + (sel.name || sel.resolution) : '');
       bridge('playvideo', {
         url: sel.url, vodId: vodId, title: title,
-        referer: HOST, ua: 'okhttp/3.15', rate: 1
+        referer: PLAY_REFERER, ua: 'okhttp/3.15', rate: 1
       });
       api('App/UserHistory/add', {
         token: TOKEN, token_id: TOKEN_ID, vod_id: vodId,
